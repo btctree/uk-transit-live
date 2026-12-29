@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from adapters import bods, darwin, gtfs, naptan, railnet, railpath, tfl
+from adapters import bods, darwin, gtfs, naptan, railnet, railpath, search as search_adapter, tfl
 
 ROOT = Path(__file__).resolve().parent
 
@@ -69,12 +69,17 @@ app = FastAPI(title="UK Transit Live", lifespan=lifespan)
 
 
 # The app updates frequently — never let browsers cache the UI, so a plain
-# refresh always shows the newest version.
+# refresh always shows the newest version. Static reference datasets (line
+# geometries and the national station list) rarely change, so cache them for
+# 24h in the browser to skip ~25 repeat fetches on every visit.
 @app.middleware("http")
 async def no_cache_ui(request: Request, call_next):
     resp = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith("/static"):
+    p = request.url.path
+    if p == "/" or p.startswith("/static"):
         resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+    elif resp.status_code == 200 and (p.startswith("/api/geometry/") or p == "/api/rail/stations"):
+        resp.headers["Cache-Control"] = "public, max-age=86400"
     return resp
 
 
@@ -256,6 +261,18 @@ async def eta(lat: float, lon: float):
     if not tfl._in_uk(lat, lon):
         return []
     return await bods.eta_estimates(app.state.client, lat, lon)
+
+
+@app.get("/api/search")
+async def unified_search(
+    q: str = Query(..., min_length=1, max_length=120),
+    lat: float | None = None,
+    lon: float | None = None,
+    places: bool = True,
+):
+    return await search_adapter.search(
+        app.state.client, q, lat=lat, lon=lon, include_places=places
+    )
 
 
 @app.get("/api/stops")

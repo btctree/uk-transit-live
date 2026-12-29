@@ -53,7 +53,9 @@ def load_from_disk() -> bool:
 
 async def build(client: httpx.AsyncClient) -> None:
     """One-time national extract; ~15 min of polite tile queries."""
-    if _state["status"] in ("building", "ready") or load_from_disk():
+    if _state["status"] in ("building", "ready"):
+        return
+    if await asyncio.to_thread(load_from_disk):
         return
     _state["status"] = "building"
     nodes: dict = {}

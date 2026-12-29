@@ -49,8 +49,32 @@ const state = {
 const TOUCH = window.matchMedia("(pointer: coarse)").matches;
 const tapR = (r) => (TOUCH ? r * 2.1 : r);
 
+const LAST_POS_KEY = "ukt.lastpos";
+const LOCATE_ZOOM = 16;
+function saveLastPos(lat, lon) {
+  try { localStorage.setItem(LAST_POS_KEY, JSON.stringify({ lat, lon, t: Date.now() })); }
+  catch {}
+}
+function loadLastPos() {
+  try {
+    const p = JSON.parse(localStorage.getItem(LAST_POS_KEY) || "null");
+    // A month-old fix is still a better first view than the whole of Britain.
+    if (p && Date.now() - p.t < 30 * 864e5) return p;
+  } catch {}
+  return null;
+}
+
 /* ---------- map ---------- */
-const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView(UK, 6);
+// Open straight at the remembered position (if any) on frame 0 so returning
+// users never waste tiles or get a jarring jump from whole-UK zoom 2s later.
+const _initPos = loadLastPos();
+const map = L.map("map", {
+  zoomControl: true,
+  preferCanvas: true,
+  minZoom: 4,
+  maxBounds: [[-80, -180], [80, 180]],
+  maxBoundsViscosity: 1.0,
+}).setView(_initPos ? [_initPos.lat, _initPos.lon] : UK, _initPos ? LOCATE_ZOOM : 6);
 
 // Popups auto-pan into view, but Leaflet knows nothing about the Dynamic
 // Island or the floating map bar, so a long calling-point list would open
@@ -64,12 +88,60 @@ const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView(UK, 
     autoPanPaddingBottomRight: L.point(14, TOUCH ? 90 : 30),
   });
 })();
-// CARTO Voyager: Google-like styling with the strongest free label hierarchy
-// (city/region names readable at every zoom; Google's own tiles need a billed key).
-L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-  maxZoom: 19,
-}).addTo(map);
+
+// OpenFreeMap vector basemap (Liberty style): £0 forever, no API key or
+// watermark, Cloudflare-hosted (passes O2/giffgaff), crisp Retina labels on
+// iPhone 14 Pro. Falls back automatically to OSM raster tiles if WebGL or
+// MapLibre is unavailable.
+(function addBaseMap() {
+  const addOsmFallback = () => {
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>',
+      maxZoom: 19,
+    }).addTo(map);
+  };
+  let hasWebGL = false;
+  try {
+    const c = document.createElement("canvas");
+    hasWebGL = !!(window.WebGL2RenderingContext && c.getContext("webgl2")) ||
+               !!(window.WebGLRenderingContext && (c.getContext("webgl") || c.getContext("experimental-webgl")));
+  } catch {}
+  if (hasWebGL && window.maplibregl && typeof L.maplibreGL === "function") {
+    try {
+      const gl = L.maplibreGL({
+        style: "https://tiles.openfreemap.org/styles/liberty",
+        attributionControl: false,
+      }).addTo(map);
+      if (map.attributionControl) {
+        map.attributionControl.addAttribution('&copy; <a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>');
+      }
+      // Put the vector canvas behind tile/overlay panes so OpenRailwayMap and
+      // all transit overlays stack cleanly above it.
+      if (gl._container) gl._container.style.zIndex = "1";
+      let fellBack = false;
+      const glMap = gl.getMaplibreMap && gl.getMaplibreMap();
+      if (glMap) {
+        // Silence harmless missing-sprite warnings (e.g. "gate", "office") in
+        // OpenFreeMap's Liberty style by supplying a 1x1 transparent pixel.
+        const _blankPx = { width: 1, height: 1, data: new Uint8Array(4) };
+        glMap.on("styleimagemissing", (ev) => {
+          if (ev && ev.id && !glMap.hasImage(ev.id)) {
+            try { glMap.addImage(ev.id, _blankPx); } catch {}
+          }
+        });
+        glMap.on("error", () => {
+          if (!fellBack && !glMap.isStyleLoaded()) {
+            fellBack = true;
+            map.removeLayer(gl);
+            addOsmFallback();
+          }
+        });
+      }
+      return;
+    } catch {}
+  }
+  addOsmFallback();
+})();
 
 // Progressive disclosure: below this zoom we show live city chips, not vehicles.
 const DETAIL_ZOOM = 9;
@@ -195,33 +267,15 @@ function syncZoomUI() {
 map.on("zoomend", syncZoomUI);
 syncZoomUI();
 
-// Place search (Nominatim, free) + geolocation — users start from intent,
-// not from panning across Britain.
-$("placesearch").addEventListener("keydown", (e) => { if (e.key === "Enter") searchPlace(); });
-$("placego").onclick = searchPlace;
+// Unified UK search (rail stations, NaPTAN bus stops, postcodes, streets) +
+// geolocation — users start from intent, not from panning across Britain.
+$("placego").onclick = () => searchPlace("placesearch", "placeresults", true);
 /* ---------- "where am I": a live blue dot, like Google Maps ----------
    getCurrentPosition alone jumps the map once and forgets you. watchPosition
    keeps the dot following you, which is what makes it useful while actually
    travelling. The accuracy ring is drawn from the browser's own estimate, so
    a poor GPS fix looks uncertain rather than falsely precise. */
 let _userDot = null, _userRing = null, _watchId = null;
-
-// Remember where you were, so the next visit can open there instantly without
-// waiting on - or re-prompting for - GPS. iOS re-asks permission per session in
-// a normal Safari tab, which is what made it feel like it "keeps asking".
-const LAST_POS_KEY = "ukt.lastpos";
-function saveLastPos(lat, lon) {
-  try { localStorage.setItem(LAST_POS_KEY, JSON.stringify({ lat, lon, t: Date.now() })); }
-  catch {}
-}
-function loadLastPos() {
-  try {
-    const p = JSON.parse(localStorage.getItem(LAST_POS_KEY) || "null");
-    // A month-old fix is still a better first view than the whole of Britain.
-    if (p && Date.now() - p.t < 30 * 864e5) return p;
-  } catch {}
-  return null;
-}
 
 function drawUserPos(lat, lon, accuracy) {
   state.userPos = [lat, lon];
@@ -241,8 +295,6 @@ function drawUserPos(lat, lon, accuracy) {
     _userRing.setLatLng([lat, lon]).setRadius(accuracy || 0);
   }
 }
-
-const LOCATE_ZOOM = 16;
 
 /* The locate button is a toggle, like the recenter button in Google Maps:
    tap -> jump to where you are (zoom 16) and keep the map locked on you as
@@ -312,41 +364,275 @@ function showLocError(msg) {
 
 $("locbtn").onclick = () => locateMe();
 
-// Shared by the sidebar search and the floating map bar, so both behave
-// identically instead of drifting apart.
-async function searchPlace(inputId = "placesearch", outId = "placeresults") {
-  const q = $(inputId).value.trim();
-  if (!q) return;
-  const el = $(outId);
-  el.innerHTML = '<div class="empty">Searching…</div>';
-  try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&countrycodes=gb&limit=5&q=${encodeURIComponent(q)}`);
-    const res = await r.json();
-    el.innerHTML = "";
-    if (!res.length) { el.innerHTML = '<div class="empty">No matches in the UK.</div>'; return; }
-    for (const m of res) {
-      const d = document.createElement("div");
-      d.className = "busmatch";
-      d.textContent = m.display_name.split(",").slice(0, 3).join(",");
-      d.onclick = () => {
-        map.setView([+m.lat, +m.lon], 15);
-        el.innerHTML = "";
-        $(inputId).blur();          // dismiss the iOS keyboard so the map is visible
-      };
-      el.appendChild(d);
-    }
-  } catch { el.innerHTML = '<div class="empty">Search failed — try again.</div>'; }
+// Unified UK search shared by the desktop sidebar (#placesearch) and the
+// iPhone floating map bar (#mapsearch) so both behave identically.
+const _searchCache = new Map();       // key -> { t, results }
+const _searchState = {};              // inputId -> { timer, ctrl }
+
+function fmtDist(m) {
+  if (m == null || !Number.isFinite(m)) return "";
+  if (m < 1000) return `${m < 50 ? Math.round(m) : Math.round(m / 10) * 10}m`;
+  return m < 10000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 1000)} km`;
 }
+
+function searchBias() {
+  // At country zoom (< 9) prefer GPS if known; once zoomed into a city, bias
+  // toward the current map view so panning to another town finds its stops.
+  if (map.getZoom() < 9 && state.userPos) return state.userPos;
+  const c = map.getCenter();
+  return [c.lat, c.lng];
+}
+
+function approxDistM(lat1, lon1, lat2, lon2) {
+  const cosLat = Math.cos(((lat1 + lat2) / 2) * Math.PI / 180);
+  return Math.hypot((lat2 - lat1) * 111000, (lon2 - lon1) * 111000 * cosLat);
+}
+
+// Instant 0ms client-side rail station suggestions from state.stations while
+// the debounced /api/search call resolves stops, postcodes & streets.
+function localRailMatches(q, bias) {
+  const clean = q.trim().toLowerCase().replace(/\s+/g, " ");
+  if (clean.length < 2 || !state.stations.length) return [];
+  const tokens = clean.split(" ");
+  const up = clean.toUpperCase();
+  const hits = [];
+  for (const s of state.stations) {
+    if (s.lat == null || s.lon == null) continue;
+    const nl = (s.name || "").toLowerCase();
+    let tier = -1;
+    if (up.length === 3 && (s.crs || "").toUpperCase() === up) tier = 0;
+    else if (nl === clean) tier = 1;
+    else if (nl.startsWith(clean)) tier = 2;
+    else if (tokens.every((tk) => nl.includes(tk))) tier = 3;
+    if (tier < 0) continue;
+    const dm = bias ? Math.round(approxDistM(bias[0], bias[1], s.lat, s.lon)) : null;
+    hits.push({
+      tier,
+      rank: dm ?? nl.length,
+      item: {
+        kind: "rail",
+        crs: s.crs,
+        name: s.name,
+        sub: `National Rail · ${s.crs}`,
+        lat: s.lat,
+        lon: s.lon,
+        distM: dm,
+        zoom: 14,
+      },
+    });
+  }
+  hits.sort((a, b) => a.tier - b.tier || a.rank - b.rank);
+  return hits.slice(0, 3).map((h) => h.item);
+}
+
+function syncSearchClear(inputId) {
+  const inp = $(inputId);
+  const btn = $(`${inputId}-clear`);
+  if (inp && btn) btn.hidden = !inp.value.length;
+}
+
+function selectSearchItem(item, inputId, outId) {
+  const el = $(outId);
+  if (el) el.innerHTML = "";
+  const inp = $(inputId);
+  if (inp) {
+    inp.value = item.kind === "rail" ? `${item.name} (${item.crs})` : item.name;
+    syncSearchClear(inputId);
+    inp.blur();               // dismiss the iOS keyboard so the map is visible
+  }
+  map.closePopup();
+
+  if (item.kind === "rail") {
+    map.setView([item.lat, item.lon], item.zoom || 14);
+    pulseAt(item.lat, item.lon);
+    document.querySelector('.tab[data-tab="rail"]').click();
+    $("railsearch").value = `${item.name} (${item.crs})`;
+    goRail();
+    // On iPhone the rail departure board lives inside the sidebar drawer.
+    if (window.innerWidth <= 480) setNav(true);
+    return;
+  }
+
+  if (item.kind === "stop") {
+    if (window.innerWidth <= 480) setNav(false);
+    map.setView([item.lat, item.lon], 16);
+    pulseAt(item.lat, item.lon);
+    const label = item.indicator ? `${item.name} (${item.indicator})` : item.name;
+    openBoard(item.id, label, item.lat, item.lon);
+    return;
+  }
+
+  // Street, town or postcode: move the map only — never auto-open a board.
+  if (window.innerWidth <= 480) setNav(false);
+  map.setView([item.lat, item.lon], item.zoom || 15);
+  pulseAt(item.lat, item.lon);
+}
+
+function renderSearchResults(el, inputId, outId, items, footerMsg = "") {
+  el.innerHTML = "";
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "srow";
+    row.setAttribute("role", "button");
+    row.tabIndex = 0;
+
+    let badge = '<span class="sbadge sbadge-place">📍</span>';
+    let sub = item.sub || "";
+    let act = '<span class="sact sact-map">›</span>';
+    const dStr = fmtDist(item.distM);
+
+    if (item.kind === "rail") {
+      badge = '<span class="sbadge sbadge-rail">🚆</span>';
+      sub = [item.sub || `National Rail · ${item.crs}`, dStr].filter(Boolean).join(" · ");
+      act = '<span class="sact">Board ›</span>';
+    } else if (item.kind === "stop") {
+      badge = '<span class="sbadge sbadge-stop">B</span>';
+      sub = [item.indicator || "Bus / tram stop", dStr].filter(Boolean).join(" · ");
+      act = '<span class="sact">Board ›</span>';
+    } else if (item.kind === "postcode") {
+      badge = '<span class="sbadge sbadge-postcode">UK</span>';
+    } else if (dStr) {
+      sub = [sub, dStr].filter(Boolean).join(" · ");
+    }
+
+    row.innerHTML =
+      `${badge}` +
+      `<div class="smain"><div class="sname">${escapeHtml(item.name)}</div>` +
+      `<div class="ssub">${escapeHtml(sub)}</div></div>` +
+      `${act}`;
+
+    const pick = () => selectSearchItem(item, inputId, outId);
+    row.onclick = pick;
+    row.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } };
+    el.appendChild(row);
+  }
+  if (footerMsg) {
+    const f = document.createElement("div");
+    f.className = "sfoot";
+    f.textContent = footerMsg;
+    el.appendChild(f);
+  } else if (!items.length) {
+    el.innerHTML = '<div class="empty">No matches in the UK.</div>';
+  }
+}
+
+async function searchPlace(inputId = "placesearch", outId = "placeresults", immediate = false) {
+  const inp = $(inputId);
+  const el = $(outId);
+  if (!inp || !el) return;
+  const q = inp.value.trim();
+  const st = (_searchState[inputId] ||= { timer: null, ctrl: null });
+
+  if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+  if (st.ctrl) { st.ctrl.abort(); st.ctrl = null; }
+
+  if (q.length < 2) {
+    el.innerHTML = "";
+    return;
+  }
+
+  const bias = searchBias();
+  const cacheKey = `${q.toLowerCase()}|${bias[0].toFixed(2)},${bias[1].toFixed(2)}`;
+  const cached = _searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.t < 120000) {
+    renderSearchResults(el, inputId, outId, cached.results);
+    return;
+  }
+
+  // Show instant rail matches immediately while waiting for stops/postcodes/places.
+  const instant = localRailMatches(q, bias);
+  renderSearchResults(el, inputId, outId, instant, "Searching stops, postcodes & places…");
+
+  const runFetch = async () => {
+    st.timer = null;
+    const ctrl = new AbortController();
+    st.ctrl = ctrl;
+    try {
+      const qs = `q=${encodeURIComponent(q)}&lat=${bias[0].toFixed(4)}&lon=${bias[1].toFixed(4)}`;
+      const r = await fetch(`/api/search?${qs}`, { signal: ctrl.signal });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = await r.json();
+      if (inp.value.trim() !== q) return;    // user typed more while in flight
+      const results = Array.isArray(data.results) ? data.results : [];
+      if (_searchCache.size >= 40) _searchCache.delete(_searchCache.keys().next().value);
+      _searchCache.set(cacheKey, { t: Date.now(), results });
+      renderSearchResults(el, inputId, outId, results);
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      if (inp.value.trim() !== q) return;
+      if (instant.length) renderSearchResults(el, inputId, outId, instant);
+      else el.innerHTML = '<div class="empty">Search failed — try again.</div>';
+    } finally {
+      if (st.ctrl === ctrl) st.ctrl = null;
+    }
+  };
+
+  if (immediate) await runFetch();
+  else st.timer = setTimeout(runFetch, 350);
+}
+
+function wireSearchBox(inputId, outId) {
+  const inp = $(inputId);
+  if (!inp) return;
+  const clr = $(`${inputId}-clear`);
+  if (clr) {
+    clr.onclick = () => {
+      const st = _searchState[inputId];
+      if (st?.timer) clearTimeout(st.timer);
+      if (st?.ctrl) st.ctrl.abort();
+      inp.value = "";
+      syncSearchClear(inputId);
+      const el = $(outId);
+      if (el) el.innerHTML = "";
+      inp.focus();
+    };
+  }
+  inp.addEventListener("input", () => {
+    syncSearchClear(inputId);
+    searchPlace(inputId, outId, false);
+  });
+  inp.addEventListener("keydown", (e) => {
+    const el = $(outId);
+    const rows = el ? [...el.querySelectorAll(".srow")] : [];
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && rows.length) {
+      e.preventDefault();
+      const cur = rows.findIndex((r) => r.classList.contains("sel"));
+      const next = e.key === "ArrowDown"
+        ? (cur + 1) % rows.length
+        : (cur <= 0 ? rows.length - 1 : cur - 1);
+      rows.forEach((r, i) => r.classList.toggle("sel", i === next));
+      rows[next].scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const sel = el && el.querySelector(".srow.sel");
+      if (sel) { sel.click(); return; }
+      searchPlace(inputId, outId, true);
+      if (inputId === "mapsearch") inp.blur();
+    } else if (e.key === "Escape") {
+      const st = _searchState[inputId];
+      if (st?.timer) clearTimeout(st.timer);
+      if (st?.ctrl) st.ctrl.abort();
+      if (el) el.innerHTML = "";
+      inp.blur();
+    }
+  });
+  syncSearchClear(inputId);
+}
+
+wireSearchBox("placesearch", "placeresults");
+wireSearchBox("mapsearch", "mapresults");
 
 /* ---------- floating map bar (mobile) ---------- */
 if ($("mapsearch")) {
-  $("mapsearch").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { searchPlace("mapsearch", "mapresults"); $("mapsearch").blur(); }
-  });
   $("maploc").onclick = () => locateMe();
   // Tapping the map should clear a stale result list rather than leaving it
   // floating over the thing you just tried to look at.
-  map.on("click", () => { const m = $("mapresults"); if (m) m.innerHTML = ""; });
+  map.on("click", () => {
+    const m = $("mapresults"); if (m) m.innerHTML = "";
+    const p = $("placeresults"); if (p) p.innerHTML = "";
+  });
 }
 
 // Leaflet can measure the flex container as 0x0 if it lays out before CSS
@@ -1292,7 +1578,9 @@ setInterval(animateTick, 100);
 // which froze polling. Web Worker timers are exempt, so a tiny inline worker
 // heartbeats every second and `pump` runs whatever is due.
 const _due = { status: 0, tfl: 0, nr: 0, bus: 0, favs: 0 };
+let _booted = false;
 function pump() {
+  if (!_booted) return;
   const now = Date.now();
   if (now - _due.status >= 60000) { _due.status = now; loadStatus().catch(() => {}); }
   if (now - _due.tfl >= 25000) { _due.tfl = now; pollVehicles(); }
@@ -2154,43 +2442,32 @@ function renderSources() {
 
 /* ---------- boot ---------- */
 (async function boot() {
-  try { state.config = await api("/api/config"); } catch {}
-  renderSources();
-  syncZoomUI();   // layers exist now — apply the zoom-based visibility rules
-  try { await loadStatus(); }
-  catch (e) { $("linelist").innerHTML = `<div class="empty">Couldn't load line status (${escapeHtml(e.message)}). Retrying…</div>`; }
-  try { await initialLines(); } catch {}
-  // First data pulls; recurring scheduling is handled by pump() (worker-driven
-  // every 1s, immune to background-tab throttling) plus a plain fallback timer.
-  _due.status = _due.tfl = _due.nr = Date.now();
-  pollVehicles();
-  pollNR();
-  refreshBuses();
-  _due.bus = Date.now();
+  const now = Date.now();
+  _due.status = _due.tfl = _due.nr = _due.bus = _due.favs = now;
+
+  // Fire independent initial fetches in parallel instead of chaining them
+  // behind all 24 London line geometries.
+  const cfgP = api("/api/config").then((c) => { state.config = c; renderSources(); }).catch(() => { renderSources(); });
+  const statusP = loadStatus().catch((e) => {
+    $("linelist").innerHTML = `<div class="empty">Couldn't load line status (${escapeHtml(e.message)}). Retrying…</div>`;
+  });
   loadStations();
+  refreshBuses();
+  syncZoomUI();   // layers exist now — apply the zoom-based visibility rules
+
+  // Start National Rail trains as soon as config confirms Darwin is enabled,
+  // without waiting for London geometries.
+  cfgP.then(() => { _due.nr = Date.now(); pollNR(); });
+  // Load London line geometries and vehicles as soon as status arrives.
+  statusP.then(() => initialLines()).then(() => { _due.tfl = Date.now(); pollVehicles(); }).catch(() => {});
+
+  _booted = true;
   setInterval(pump, 1000);
   map.on("moveend", () => { if (state.bodsOn) { _due.bus = Date.now(); refreshBuses(); } });
 
   // Open where you are - without the popup, and without a prompt every time.
-  //
-  // The old behaviour geolocated on launch AND opened the nearest stop's
-  // board; the board popping up unasked was the objectionable part, so it
-  // stays gone. What returns is only the map centring.
-  //
-  // Two-stage, which is what removes the "keeps asking" feeling:
-  //   1. If we already know roughly where you were, go there immediately.
-  //      Instant, offline-safe, and triggers NO permission prompt at all.
-  //   2. Then refresh the real fix quietly in the background. On a first ever
-  //      visit that is the only stage, so iOS asks exactly once; after that
-  //      the map is already correct before the answer arrives.
-  const last = loadLastPos();
-  if (last) map.setView([last.lat, last.lon], LOCATE_ZOOM);
-  // Only fetch a fresh fix when the OS says permission is ALREADY granted -
-  // then it is silent. iOS often forgets web geolocation grants between
-  // sessions, so an unconditional getCurrentPosition here meant a permission
-  // popup on every single open. Now: no silent grant -> no prompt; locating
-  // is on demand via the map bar button, and the remembered position above
-  // still opens the map in the right place either way.
+  // The map already opened at loadLastPos() on frame 0 above; here we only
+  // refresh the real GPS fix quietly when permission is ALREADY granted.
   let silentOk = false;
   try {
     if (navigator.permissions && navigator.permissions.query) {

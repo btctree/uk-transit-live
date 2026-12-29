@@ -109,15 +109,27 @@ h1 { font-size: 19px; font-weight: 600; letter-spacing: .3px; }
 #board-star { background: none; border: none; color: #f1c40f; font-size: 17px; cursor: pointer; margin-right: 2px; }
 
 .searchrow { display: flex; gap: 6px; margin-bottom: 10px; }
+.searchwrap { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+.searchwrap input { width: 100%; padding-right: 30px; }
 .searchrow input {
   flex: 1; background: var(--panel2); border: 1px solid var(--line); color: var(--text);
   border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none;
 }
+.searchrow .searchwrap input { padding-right: 28px; }
 .searchrow input:focus { border-color: var(--accent); }
-.searchrow button {
+.searchrow > button {
   background: var(--accent); border: none; color: #fff; border-radius: 8px;
   padding: 0 14px; font-size: 13px; cursor: pointer;
 }
+.sclear {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 24px; height: 24px; border: none; border-radius: 50%;
+  background: transparent; color: var(--muted); font-size: 16px; line-height: 1;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  padding: 0;
+}
+.sclear:hover { color: var(--text); background: rgba(255,255,255,.08); }
+.sclear[hidden] { display: none; }
 
 .busmatch { padding: 7px 9px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .busmatch:hover { background: var(--panel2); }
@@ -162,10 +174,15 @@ body.zl-s .vsvg.vsvg-train { width: calc(min(var(--cars, 4), 3) * 5px); }
 .citychip:hover { border-color: #0098D4; }
 
 #legend {
-  position: absolute; bottom: 12px; right: 14px; z-index: 1000;
+  position: absolute; bottom: 24px; right: 14px; z-index: 1000;
   font-size: 11px; color: #38424d; background: rgba(255,255,255,.92);
   padding: 4px 10px; border-radius: 6px; border: 1px solid #cdd6dd;
 }
+.leaflet-container .leaflet-control-attribution {
+  font-size: 9.5px; line-height: 1.25; padding: 1px 6px;
+  background: rgba(255,255,255,.78);
+}
+.maplibregl-ctrl-attrib, .maplibregl-ctrl-logo { display: none !important; }
 .lchip {
   cursor: pointer; padding: 1px 6px; border-radius: 5px; border: 1px solid transparent;
   user-select: none;
@@ -192,7 +209,54 @@ body.zl-s .vsvg.vsvg-train { width: calc(min(var(--cars, 4), 3) * 5px); }
 
 .findrow { margin-top: 10px; }
 .findrow button { padding: 0 10px; }
-#placeresults .busmatch { font-size: 12px; }
+#placeresults {
+  max-height: 300px; overflow-y: auto; border-radius: 10px;
+  background: var(--panel2); border: 1px solid var(--line);
+  margin-top: 6px;
+}
+#placeresults:empty { display: none; }
+
+/* Unified search results (shared between desktop sidebar & iPhone floating bar) */
+.srow {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  transition: background .12s;
+  user-select: none;
+}
+.srow:last-child { border-bottom: none; }
+.srow:hover, .srow:active, .srow.sel { background: rgba(0,152,212,.16); }
+.sbadge {
+  flex: 0 0 24px; width: 24px; height: 24px; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 800; line-height: 1;
+}
+.sbadge-rail { background: #1e3a5f; color: #7cc4ff; border: 1px solid rgba(124,196,255,.35); font-size: 13px; }
+.sbadge-stop {
+  width: 22px; height: 22px; flex-basis: 22px; margin: 0 1px;
+  border-radius: 50%; background: #d62828; color: #fff;
+  border: 1.5px solid #fff; font-size: 11px; font-weight: 800;
+}
+.sbadge-postcode { background: #2c2a1e; color: #f1c40f; border: 1px solid rgba(241,196,15,.35); font-size: 10px; }
+.sbadge-place { background: #232c37; color: #9fb0c2; border: 1px solid var(--line); font-size: 12px; }
+.smain { flex: 1; min-width: 0; }
+.sname {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ssub {
+  font-size: 11px; color: var(--muted); margin-top: 1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sact {
+  flex: 0 0 auto; font-size: 11px; font-weight: 600; color: var(--accent);
+  white-space: nowrap;
+}
+.sact-map { color: var(--muted); font-size: 15px; font-weight: 400; }
+.sfoot {
+  padding: 6px 10px; font-size: 11px; color: var(--muted);
+  border-top: 1px solid var(--line);
+}
 
 /* vehicle detail popup */
 .pop { font-size: 12.5px; min-width: 190px; }
@@ -377,7 +441,7 @@ body.zl-s .vsvg.vsvg-train { width: calc(min(var(--cars, 4), 3) * 5px); }
   /* Frosted rather than solid: the bar floats over a light basemap, so a
      black slab hides a strip of map and looks bolted on. backdrop-filter
      keeps text legible over both pale streets and dark parkland. */
-  #maptop input, #maptop button {
+  #maptop input, #maptop > button {
     background: rgba(255,255,255,.72);
     -webkit-backdrop-filter: blur(14px) saturate(160%);
     backdrop-filter: blur(14px) saturate(160%);
@@ -385,17 +449,23 @@ body.zl-s .vsvg.vsvg-train { width: calc(min(var(--cars, 4), 3) * 5px); }
     color: #14203a;
     box-shadow: 0 2px 14px rgba(16,26,40,.22);
   }
+  #maptop .mapsearchwrap { flex: 1; min-width: 0; }
   #maptop input {
-    flex: 1; min-width: 0; height: 44px;      /* 44px = Apple's min touch target */
+    width: 100%; height: 44px;               /* 44px = Apple's min touch target */
     border-radius: 12px;
-    padding: 0 13px; font-size: 16px;         /* 16px stops iOS zooming on focus */
+    padding: 0 36px 0 13px; font-size: 16px; /* 16px stops iOS zooming on focus */
     outline: none;
   }
+  #maptop .sclear {
+    right: 4px; width: 32px; height: 32px; font-size: 18px;
+    color: rgba(20,32,58,.58); background: transparent;
+  }
+  #maptop .sclear:active { background: rgba(20,32,58,.12); color: #14203a; }
   #maptop input::placeholder { color: rgba(20,32,58,.55); }
   #maptop input:focus {
     background: rgba(255,255,255,.93); border-color: var(--accent);
   }
-  #maptop button {
+  #maptop > button {
     flex: 0 0 44px; width: 44px; height: 44px; border-radius: 12px;
     font-size: 19px; cursor: pointer;
   }
@@ -408,12 +478,14 @@ body.zl-s .vsvg.vsvg-train { width: calc(min(var(--cars, 4), 3) * 5px); }
   #mapresults {
     display: block; position: fixed; z-index: 2099;
     top: calc(60px + env(safe-area-inset-top)); left: 10px; right: 10px;
+    max-height: 52vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
     background: rgba(23,28,34,.98); border: 1px solid var(--line);
-    border-radius: 12px; overflow: hidden; box-shadow: 0 6px 24px rgba(0,0,0,.5);
+    border-radius: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.5);
   }
   #mapresults:empty { display: none; }
-  #mapresults .busmatch { padding: 12px 13px; font-size: 13.5px; border-bottom: 1px solid var(--line); }
-  #mapresults .busmatch:last-child { border-bottom: none; }
+  #mapresults .srow { min-height: 48px; padding: 10px 13px; }
+  #mapresults .sname { font-size: 14px; }
+  #mapresults .ssub { font-size: 12px; }
 
   /* Zoom sits bottom-right: out of the map bar's way at the top, and within
      thumb reach on a phone rather than stranded in the far corner.
@@ -452,11 +524,11 @@ body.zl-s .vsvg.vsvg-train { width: calc(min(var(--cars, 4), 3) * 5px); }
   #map { position: fixed; inset: 0; width: 100vw; height: 100dvh; }
   #livecount {
     left: 10px; right: auto; max-width: 70vw; font-size: 10px;
-    bottom: calc(48px + env(safe-area-inset-bottom));
+    bottom: calc(54px + env(safe-area-inset-bottom));
   }
   #legend {
     left: 10px; right: 10px; font-size: 10px; text-align: center;
-    bottom: calc(10px + env(safe-area-inset-bottom));
+    bottom: calc(18px + env(safe-area-inset-bottom));
   }
   #legend .lhint { display: none; }
   #board {
